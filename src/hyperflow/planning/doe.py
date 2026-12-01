@@ -29,7 +29,7 @@ Production considerations:
 
 from dataclasses import dataclass
 import logging
-from typing import Optional
+from typing import List, Optional, Set, Tuple
 from uuid import UUID
 
 import numpy as np
@@ -213,6 +213,121 @@ class DeficitOrientedExpansion:
         
         Computes initial deficit set based on available state.
         """
+        candidate = SupportGraphCandidate()
+        candidate.add_tool(terminal_tool.id)
+        candidate.depth = 0
 
+        # compute deficits for the terminal tools
+        for input_id in terminal_tool.input_nodes:
+            input_node = self.hypergraph.nodes.get(input_id)
+            if not input_node:
+                continue
+
+            # check if available in state
+            produced = False 
+            for selected_tool_id in candidate.tools:
+                selected_tool = self.hypergraph.hyperedges.get(selected_tool_id)
+                if selected_tool and self._tool_produces(selected_tool, input_id):
+                    produced = True
+                    break
+                if not produced:
+                    candidate.deficits.add_deficit(input_id, terminal_tool.id)
+
+        return candidate
+
+    def _expand_candidate(self, candidate: SupportGraphCandidate, agent_state: AgentState) -> List[SupportGraphCandidate]:
+        # expand a single candidate by adding producer tools.
+        if candidate.is_complete():
+            return [candidate]
+
+        expanded = []
+
+        # for each deficit, find producer tools
+        for deficit_id in candidate.deficits.unresolved_inputs:
+            producers = self._find_producers(
+                deficit_id, candidate.tools, agent_state
+            )
+
+            for producer_id, weight in producers[:self.config.max_producers_per_deficit]:
+                new_candidate = self._clone_candidate(candidate)
+                new_candidate.add_tool(producer_id)
+                new_candidate.depth = candidate.depth +1
+
+                # update deficits
+                self._update_deficits( new_candidate, deficit_id, producer_id, agent_state)
+
+                # score the candidate
+                new_candidate.score = self._score_candidate(new_candidate)
+
+                expanded.append(new_candidate)
+
+        return expanded
+
+    def _find_producers(self, deficit_id: UUID, selected_tools: Set[UUID], agent_state: AgentState) -> List[Tuple[UUID, float]]:
+        """
+        Find producer tools for a deficit.
+        
+        Uses the support matrix for efficient lookup.
+        """
+        if deficit_id not in self.input_index:
+            return []
+
+        row = self.input_index[deficit_id]
+        scores = self.support_matrix[row]
+
+        producers = []
+        for col, weight in enumerate(scores):
+            if weight < self.config.min_support_weight:
+                continue
+
+            tool_id = self.tools[col].id
+
+            # skip if already selected
+            if tool_id in selected_tools:
+                continue
+
+            # check if tool is executable with curernt state
+            tool = self.hypergraph.hyperedges[tool_id]
+            if not self._is_tool_executable(tool, agent_state, selected_tools):
+                continue
+            producers.appen((tool_id, weight))
+
+        # sort by wiight ( and maybe by overlap with deficits)
+        producers.sort(key=lambda x: x[1], reverse=True)
+
+        return producers
+    def _update_deficits(self, candidate: SupportGraphCandidate, deficit_id: UUID, producer_id: UUID, agent_state:AgentState) -> None:
+        # update deficits after adding a producer
+        producer = self.hypergraph.hyperedges.get(producer_id)
+        if not producer:
+            return
+
+        # resolve the deficit if the producer produces it
+        if deficit_id in candidate.deficits.unresolved_inputs:
+            candidate.deficits.resolve(deficit_id)
+
+        # add new deficits from the producers iputs
+        for input_id in producer.input_nodes:
+            input_node = self.hypergraph.hyperedges.get(input_id)
+            if not input_node:
+                continue
+            # check if available in state
+            if agent_state.is_available(input_node.name):
+                continue
+
+            # check if any selected tool produces this input
+            produced = False
+            for selected_tool_id in candidate.tools:
+                selected_tool = self.hypergraph.hyperedges.get(selected_tool_id)
+                if selected_tool and self._tool_produces(selected_tool, input_id):
+                    produced = True
+                    break
+            if not produced:
+                # check if this input is already a deficit
+                if input_id not in candidate.deficits.unresolved_inputs:
+                    candidate.deficits.add_deficit(input_id, producer_id)
+
+
+        
 
 
