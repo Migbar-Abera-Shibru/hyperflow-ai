@@ -290,7 +290,7 @@ class DeficitOrientedExpansion:
             tool = self.hypergraph.hyperedges[tool_id]
             if not self._is_tool_executable(tool, agent_state, selected_tools):
                 continue
-            producers.appen((tool_id, weight))
+            producers.append((tool_id, weight))
 
         # sort by wiight ( and maybe by overlap with deficits)
         producers.sort(key=lambda x: x[1], reverse=True)
@@ -326,6 +326,40 @@ class DeficitOrientedExpansion:
                 # check if this input is already a deficit
                 if input_id not in candidate.deficits.unresolved_inputs:
                     candidate.deficits.add_deficit(input_id, producer_id)
+
+    def _score_candidate(self, candidate: SupportGraphCandidate) -> float:
+        """
+        Score a candidate for beam search prioritization.
+        
+        Scoring factors:
+        1. Number of deficits (primary)
+        2. Tool support weight (secondary)
+        3. Depth (tertiary, prefer shallower)
+        """
+        # primary: fewer deficits is better
+        deficit_count = candidate.deficits.get_deficit_score()
+        deficit_score = 1.0 / (deficit_count + 1.0)
+
+        # secondary: average tool support weight
+        if candidate.tools:
+            total_weight = 0.0
+            for tool_id in candidate.tools:
+                # find the best support for any deficit
+                max_support = 0.0
+                for deficit_id in candidate.deficits.unresolved_inputs:
+                    support = self._get_support(tool_id, deficit_id)
+                    max_support = max(max_support, support)
+                total_weight += max_support
+            support_score = total_weight / len(candidate.tools)
+        else:
+            support_score = 0.0
+
+        # combine scores
+        score = 0.7 * deficit_score + 0.3 * support_score
+        return score
+
+    def _score_candidates(self, candidate:List[SupportGraphCandidate]) -> List[Tuple[float, SupportGraphCandidate]]:
+        # score all candidate for pruning.
 
 
         
